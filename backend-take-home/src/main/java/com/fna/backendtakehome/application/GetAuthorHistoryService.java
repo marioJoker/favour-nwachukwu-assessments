@@ -2,8 +2,12 @@ package com.fna.backendtakehome.application;
 
 import com.fna.backendtakehome.application.port.out.ArticlesPort;
 import com.fna.backendtakehome.application.port.out.AuthorProfilePort;
+import com.fna.backendtakehome.domain.Article;
+import com.fna.backendtakehome.domain.AuthorHistory;
+import com.fna.backendtakehome.domain.AuthorProfile;
 
 import java.util.List;
+import java.util.Optional;
 
 public class GetAuthorHistoryService implements GetAuthorHistoryUseCase {
 
@@ -17,6 +21,8 @@ public class GetAuthorHistoryService implements GetAuthorHistoryUseCase {
 
     @Override
     public List<String> getAuthorHistory(String author) {
-        throw new UnsupportedOperationException("Not implemented yet");
+        Optional<AuthorProfile> profile = authorProfilePort.findByUsername(author);
+        List<Article> articles = articlesPort.findByAuthor(author);
+        return AuthorHistory.of(profile, articles);
     }
 }
