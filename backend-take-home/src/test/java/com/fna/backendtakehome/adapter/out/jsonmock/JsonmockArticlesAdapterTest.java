@@ -7,8 +7,14 @@ import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import com.github.tomakehurst.wiremock.stubbing.ServeEvent;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.web.client.RestClientException;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
+import java.io.IOException;
+import java.net.ServerSocket;
+import java.net.SocketTimeoutException;
 import java.time.Duration;
 import java.util.List;
 
@@ -43,9 +49,26 @@ class JsonmockArticlesAdapterTest {
     }
 
     private static JsonmockArticlesAdapter adapterWithReadTimeout(Duration readTimeout) {
-        JsonmockProperties properties = new JsonmockProperties(
-                wireMock.baseUrl() + "/api", Duration.ofSeconds(5), readTimeout, 100);
-        return new JsonmockArticlesAdapter(new JsonmockConfiguration().jsonmockRestClient(properties));
+        return adapterWith(wireMock.baseUrl() + "/api", readTimeout, 100);
+    }
+
+    private static JsonmockArticlesAdapter adapterWithMaxPages(int maxPages) {
+        return adapterWith(wireMock.baseUrl() + "/api", READ_TIMEOUT, maxPages);
+    }
+
+    private static JsonmockArticlesAdapter adapterWith(String baseUrl, Duration readTimeout, int maxPages) {
+        JsonmockProperties properties = new JsonmockProperties(baseUrl, Duration.ofSeconds(5), readTimeout, maxPages);
+        return new JsonmockArticlesAdapter(new JsonmockConfiguration().jsonmockRestClient(properties), properties);
+    }
+
+    private void stubAnyPage(String body) {
+        wireMock.stubFor(get(urlPathEqualTo(ARTICLES_PATH)).willReturn(okJson(body)));
+    }
+
+    private void assertUpstreamFailure() {
+        assertThatThrownBy(() -> adapter.findByAuthor("epaga"))
+                .isExactlyInstanceOf(UpstreamException.class)
+                .hasMessageContaining("articles");
     }
 
     private void stubPage(String author, int page, String body) {
@@ -177,5 +200,207 @@ class JsonmockArticlesAdapterTest {
         assertThatThrownBy(() -> impatientAdapter.findByAuthor("epaga"))
                 .isExactlyInstanceOf(UpstreamTimeoutException.class)
                 .isInstanceOf(UpstreamException.class);
+    }
+
+    @Test
+    void http500CarriesTheClientErrorAsCause() {
+        wireMock.stubFor(get(urlPathEqualTo(ARTICLES_PATH)).willReturn(aResponse().withStatus(500)));
+
+        assertThatThrownBy(() -> adapter.findByAuthor("epaga"))
+                .isExactlyInstanceOf(UpstreamException.class)
+                .hasCauseInstanceOf(RestClientException.class)
+                .hasMessageContaining("articles");
+    }
+
+    @Test
+    void readTimeoutCarriesTheSocketTimeoutAsRootCause() {
+        wireMock.stubFor(get(urlPathEqualTo(ARTICLES_PATH)).willReturn(okJson("{}")
+                .withFixedDelay((int) SHORT_READ_TIMEOUT.toMillis() * 10)));
+        var impatientAdapter = adapterWithReadTimeout(SHORT_READ_TIMEOUT);
+
+        assertThatThrownBy(() -> impatientAdapter.findByAuthor("epaga"))
+                .isExactlyInstanceOf(UpstreamTimeoutException.class)
+                .hasRootCauseInstanceOf(SocketTimeoutException.class)
+                .hasMessageContaining("articles");
+    }
+
+    @Test
+    void connectionRefusedBecomesUpstreamExceptionWithCause() throws IOException {
+        int closedPort;
+        try (ServerSocket socket = new ServerSocket(0)) {
+            closedPort = socket.getLocalPort();
+        }
+        var unreachableAdapter = adapterWith("http://localhost:" + closedPort + "/api", READ_TIMEOUT, 100);
+
+        assertThatThrownBy(() -> unreachableAdapter.findByAuthor("epaga"))
+                .isExactlyInstanceOf(UpstreamException.class)
+                .hasCauseInstanceOf(RestClientException.class);
+    }
+
+    @Test
+    void http500OnLaterPageBecomesUpstreamException() {
+        stubPage("epaga", 1, """
+                {"page":1,"per_page":10,"total":2,"total_pages":2,"data":[{"title":"P1-A"}]}
+                """);
+        wireMock.stubFor(get(urlPathEqualTo(ARTICLES_PATH))
+                .withQueryParam("page", equalTo("2"))
+                .willReturn(aResponse().withStatus(500)));
+
+        assertUpstreamFailure();
+    }
+
+    @Test
+    void malformedJsonBecomesUpstreamException() {
+        stubAnyPage("{\"page\":1,\"total_pages\":1,\"data\":[{\"title\":");
+
+        assertUpstreamFailure();
+    }
+
+    @Test
+    void emptyBodyBecomesUpstreamException() {
+        wireMock.stubFor(get(urlPathEqualTo(ARTICLES_PATH)).willReturn(aResponse().withStatus(200)));
+
+        assertUpstreamFailure();
+    }
+
+    @Test
+    void missingDataFieldBecomesUpstreamException() {
+        stubAnyPage("""
+                {"page":1,"per_page":10,"total":0,"total_pages":1}
+                """);
+
+        assertUpstreamFailure();
+    }
+
+    @Test
+    void nullDataFieldBecomesUpstreamException() {
+        stubAnyPage("""
+                {"page":1,"per_page":10,"total":0,"total_pages":1,"data":null}
+                """);
+
+        assertUpstreamFailure();
+    }
+
+    @Test
+    void missingDataFieldOnLaterPageBecomesUpstreamException() {
+        stubPage("epaga", 1, """
+                {"page":1,"per_page":10,"total":2,"total_pages":2,"data":[{"title":"P1-A"}]}
+                """);
+        stubPage("epaga", 2, """
+                {"page":2,"per_page":10,"total":2,"total_pages":2}
+                """);
+
+        assertUpstreamFailure();
+    }
+
+    @Test
+    void bodyWithErrorFieldBecomesUpstreamException() {
+        stubAnyPage("""
+                {"error":"Unknown resource","page":1,"per_page":10,"total":1,"total_pages":1,"data":[{"title":"Looks fine"}]}
+                """);
+
+        assertUpstreamFailure();
+    }
+
+    @Test
+    void missingTotalPagesBecomesUpstreamException() {
+        stubAnyPage("""
+                {"page":1,"per_page":10,"total":1,"data":[{"title":"First"}]}
+                """);
+
+        assertUpstreamFailure();
+    }
+
+    @Test
+    void nullTotalPagesBecomesUpstreamException() {
+        stubAnyPage("""
+                {"page":1,"per_page":10,"total":1,"total_pages":null,"data":[{"title":"First"}]}
+                """);
+
+        assertUpstreamFailure();
+    }
+
+    @ParameterizedTest(name = "total_pages = {0}")
+    @ValueSource(ints = {-1, -100})
+    void negativeTotalPagesBecomesUpstreamException(int totalPages) {
+        stubAnyPage("""
+                {"page":1,"per_page":10,"total":1,"total_pages":%d,"data":[{"title":"First"}]}
+                """.formatted(totalPages));
+
+        assertUpstreamFailure();
+        assertThat(requestedPages()).containsExactly("1");
+    }
+
+    @ParameterizedTest(name = "title = {0}")
+    @ValueSource(strings = {"123", "1.5", "true", "{\"text\":\"nested\"}", "[\"a\"]"})
+    void nonStringTitleBecomesUpstreamException(String jsonValue) {
+        stubAnyPage("""
+                {"page":1,"per_page":10,"total":1,"total_pages":1,"data":[{"title":%s,"story_title":"Story"}]}
+                """.formatted(jsonValue));
+
+        assertUpstreamFailure();
+    }
+
+    @ParameterizedTest(name = "story_title = {0}")
+    @ValueSource(strings = {"123", "1.5", "true", "{\"text\":\"nested\"}", "[\"a\"]"})
+    void nonStringStoryTitleBecomesUpstreamException(String jsonValue) {
+        stubAnyPage("""
+                {"page":1,"per_page":10,"total":1,"total_pages":1,"data":[{"title":"Title","story_title":%s}]}
+                """.formatted(jsonValue));
+
+        assertUpstreamFailure();
+    }
+
+    @Test
+    void nullRecordsAreSkipped() {
+        stubPage("epaga", 1, """
+                {"page":1,"per_page":10,"total":4,"total_pages":1,
+                 "data":[null,{"title":"First"},null,{"title":"Second"}]}
+                """);
+
+        assertThat(adapter.findByAuthor("epaga"))
+                .containsExactly(new Article("First", null), new Article("Second", null));
+    }
+
+    @Test
+    void totalPagesIsReadFromTheFirstPageOnly() {
+        stubPage("epaga", 1, """
+                {"page":1,"per_page":10,"total":2,"total_pages":2,"data":[{"title":"P1-A"}]}
+                """);
+        stubPage("epaga", 2, """
+                {"page":2,"per_page":10,"total":9,"total_pages":5,"data":[{"title":"P2-A"}]}
+                """);
+
+        assertThat(adapter.findByAuthor("epaga"))
+                .extracting(Article::title)
+                .containsExactly("P1-A", "P2-A");
+        assertThat(requestedPages()).containsExactly("1", "2");
+    }
+
+    @Test
+    void totalPagesAboveTheCapBecomesUpstreamExceptionAfterOneRequest() {
+        stubAnyPage("""
+                {"page":1,"per_page":10,"total":30,"total_pages":3,"data":[{"title":"P1-A"}]}
+                """);
+        var cappedAdapter = adapterWithMaxPages(2);
+
+        assertThatThrownBy(() -> cappedAdapter.findByAuthor("epaga"))
+                .isExactlyInstanceOf(UpstreamException.class)
+                .hasMessageContaining("articles");
+        assertThat(requestedPages()).containsExactly("1");
+    }
+
+    @Test
+    void totalPagesEqualToTheCapIsAllowed() {
+        stubPage("epaga", 1, """
+                {"page":1,"per_page":10,"total":2,"total_pages":2,"data":[{"title":"P1-A"}]}
+                """);
+        stubPage("epaga", 2, """
+                {"page":2,"per_page":10,"total":2,"total_pages":2,"data":[{"title":"P2-A"}]}
+                """);
+
+        assertThat(adapterWithMaxPages(2).findByAuthor("epaga"))
+                .extracting(Article::title)
+                .containsExactly("P1-A", "P2-A");
     }
 }

@@ -6,9 +6,10 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import java.util.List;
 
 @JsonIgnoreProperties(ignoreUnknown = true)
-record ArticlesResponse(@JsonProperty("total_pages") int totalPages, List<Item> data) {
+record ArticlesResponse(@JsonProperty("total_pages") Integer totalPages, List<Item> data, Object error)
+        implements JsonmockEnvelope {
 
     @JsonIgnoreProperties(ignoreUnknown = true)
-    record Item(String title, @JsonProperty("story_title") String storyTitle) {
+    record Item(Object title, @JsonProperty("story_title") Object storyTitle) {
     }
 }

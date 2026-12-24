@@ -6,8 +6,12 @@ import com.fna.backendtakehome.domain.AuthorProfile;
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.web.client.RestClientException;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
+import java.io.IOException;
+import java.net.ServerSocket;
+import java.net.SocketTimeoutException;
 import java.time.Duration;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
@@ -41,9 +45,22 @@ class JsonmockAuthorProfileAdapterTest {
     }
 
     private static JsonmockAuthorProfileAdapter adapterWithReadTimeout(Duration readTimeout) {
-        JsonmockProperties properties = new JsonmockProperties(
-                wireMock.baseUrl() + "/api", Duration.ofSeconds(5), readTimeout, 100);
+        return adapterWith(wireMock.baseUrl() + "/api", readTimeout);
+    }
+
+    private static JsonmockAuthorProfileAdapter adapterWith(String baseUrl, Duration readTimeout) {
+        JsonmockProperties properties = new JsonmockProperties(baseUrl, Duration.ofSeconds(5), readTimeout, 100);
         return new JsonmockAuthorProfileAdapter(new JsonmockConfiguration().jsonmockRestClient(properties));
+    }
+
+    private void stubUsers(String body) {
+        wireMock.stubFor(get(urlPathEqualTo(USERS_PATH)).willReturn(okJson(body)));
+    }
+
+    private void assertUpstreamFailure() {
+        assertThatThrownBy(() -> adapter.findByUsername("epaga"))
+                .isExactlyInstanceOf(UpstreamException.class)
+                .hasMessageContaining("article_users");
     }
 
     @Test
@@ -117,5 +134,111 @@ class JsonmockAuthorProfileAdapterTest {
         assertThatThrownBy(() -> impatientAdapter.findByUsername("epaga"))
                 .isExactlyInstanceOf(UpstreamTimeoutException.class)
                 .isInstanceOf(UpstreamException.class);
+    }
+
+    @Test
+    void http500CarriesTheClientErrorAsCause() {
+        wireMock.stubFor(get(urlPathEqualTo(USERS_PATH)).willReturn(aResponse().withStatus(500)));
+
+        assertThatThrownBy(() -> adapter.findByUsername("epaga"))
+                .isExactlyInstanceOf(UpstreamException.class)
+                .hasCauseInstanceOf(RestClientException.class)
+                .hasMessageContaining("article_users");
+    }
+
+    @Test
+    void readTimeoutCarriesTheSocketTimeoutAsRootCause() {
+        wireMock.stubFor(get(urlPathEqualTo(USERS_PATH)).willReturn(okJson("{}")
+                .withFixedDelay((int) SHORT_READ_TIMEOUT.toMillis() * 10)));
+        var impatientAdapter = adapterWithReadTimeout(SHORT_READ_TIMEOUT);
+
+        assertThatThrownBy(() -> impatientAdapter.findByUsername("epaga"))
+                .isExactlyInstanceOf(UpstreamTimeoutException.class)
+                .hasRootCauseInstanceOf(SocketTimeoutException.class)
+                .hasMessageContaining("article_users");
+    }
+
+    @Test
+    void connectionRefusedBecomesUpstreamExceptionWithCause() throws IOException {
+        int closedPort;
+        try (ServerSocket socket = new ServerSocket(0)) {
+            closedPort = socket.getLocalPort();
+        }
+        var unreachableAdapter = adapterWith("http://localhost:" + closedPort + "/api", READ_TIMEOUT);
+
+        assertThatThrownBy(() -> unreachableAdapter.findByUsername("epaga"))
+                .isExactlyInstanceOf(UpstreamException.class)
+                .hasCauseInstanceOf(RestClientException.class);
+    }
+
+    @Test
+    void malformedJsonBecomesUpstreamException() {
+        stubUsers("{\"page\":1,\"data\":[{\"about\":");
+
+        assertUpstreamFailure();
+    }
+
+    @Test
+    void emptyBodyBecomesUpstreamException() {
+        wireMock.stubFor(get(urlPathEqualTo(USERS_PATH)).willReturn(aResponse().withStatus(200)));
+
+        assertUpstreamFailure();
+    }
+
+    @Test
+    void missingDataFieldBecomesUpstreamException() {
+        stubUsers("""
+                {"page":1,"per_page":10,"total":0,"total_pages":0}
+                """);
+
+        assertUpstreamFailure();
+    }
+
+    @Test
+    void nullDataFieldBecomesUpstreamException() {
+        stubUsers("""
+                {"page":1,"per_page":10,"total":0,"total_pages":0,"data":null}
+                """);
+
+        assertUpstreamFailure();
+    }
+
+    @Test
+    void bodyWithErrorFieldBecomesUpstreamException() {
+        stubUsers("""
+                {"error":"Unknown resource","page":1,"per_page":10,"total":1,"total_pages":1,"data":[{"about":"Looks fine"}]}
+                """);
+
+        assertUpstreamFailure();
+    }
+
+    @Test
+    void usesOnlyTheFirstRecord() {
+        stubUsers("""
+                {"page":1,"per_page":10,"total":2,"total_pages":1,"data":[{"about":"First"},{"about":"Second"}]}
+                """);
+
+        assertThat(adapter.findByUsername("epaga"))
+                .contains(new AuthorProfile("First"));
+    }
+
+    @Test
+    void nullRecordsAreSkipped() {
+        stubUsers("""
+                {"page":1,"per_page":10,"total":2,"total_pages":1,"data":[null,{"about":"After a null record"}]}
+                """);
+
+        assertThat(adapter.findByUsername("epaga"))
+                .contains(new AuthorProfile("After a null record"));
+    }
+
+    @Test
+    void onlyNullRecordsMeansNoProfile() {
+        stubUsers("""
+                {"page":1,"per_page":10,"total":1,"total_pages":1,"data":[null]}
+                """);
+
+        assertThat(adapter.findByUsername("epaga"))
+                .isEmpty();
     }
 }
