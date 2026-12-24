@@ -57,6 +57,52 @@ class AuthorHistoryTest {
                 .containsExactly("First", "Third");
     }
 
+    private static List<String> historyOf(String about, Article... articles) {
+        return AuthorHistory.of(Optional.of(new AuthorProfile(about)), List.of(articles));
+    }
+
+    @Test
+    void storesAbout() {
+        assertThat(historyOf("Java developer"))
+                .containsExactly("Java developer");
+    }
+
+    @Test
+    void storesAboutWithHtmlUnchanged() {
+        String about = "Java developer by day<p>iOS developer by night<p>http://example.com &amp; more";
+
+        assertThat(historyOf(about))
+                .containsExactly(about);
+    }
+
+    @Test
+    void storesAboutWithSurroundingWhitespaceUnchanged() {
+        assertThat(historyOf("  padded about \n"))
+                .containsExactly("  padded about \n");
+    }
+
+    @Test
+    void storesAboutBeforeTitles() {
+        assertThat(historyOf("About me", new Article("First", null), new Article(null, "Second")))
+                .containsExactly("About me", "First", "Second");
+    }
+
+    @ParameterizedTest(name = "about = [{0}]")
+    @NullSource
+    @ValueSource(strings = {"", " ", "   ", "\t", "\n", " \t\r\n "})
+    void doesNotStoreBlankAbout(String blankAbout) {
+        assertThat(historyOf(blankAbout))
+                .isEmpty();
+    }
+
+    @ParameterizedTest(name = "about = [{0}]")
+    @NullSource
+    @ValueSource(strings = {"", " ", "   ", "\t", "\n", " \t\r\n "})
+    void blankAboutLeavesOnlyTitles(String blankAbout) {
+        assertThat(historyOf(blankAbout, new Article("First", null)))
+                .containsExactly("First");
+    }
+
     private static Stream<Arguments> blankPairs() {
         return Stream.of(
                 Arguments.of(null, null),
