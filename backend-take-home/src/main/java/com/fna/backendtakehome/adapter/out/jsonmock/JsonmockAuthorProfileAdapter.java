@@ -16,6 +16,10 @@ public class JsonmockAuthorProfileAdapter implements AuthorProfilePort {
 
     @Override
     public Optional<AuthorProfile> findByUsername(String username) {
-        throw new UnsupportedOperationException("Not implemented yet");
+        ArticleUsersResponse response = JsonmockRequests.get(restClient, ArticleUsersResponse.class,
+                "/article_users?username={username}&page={page}", username, 1);
+        return response.data().stream()
+                .findFirst()
+                .map(user -> new AuthorProfile(user.about()));
     }
 }

@@ -3,11 +3,10 @@ package com.fna.backendtakehome.adapter.out.jsonmock;
 import com.fna.backendtakehome.application.port.out.UpstreamException;
 import com.fna.backendtakehome.application.port.out.UpstreamTimeoutException;
 import com.fna.backendtakehome.domain.AuthorProfile;
-import com.github.tomakehurst.wiremock.WireMockServer;
-import org.junit.jupiter.api.AfterAll;
-import org.junit.jupiter.api.BeforeAll;
+import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.time.Duration;
 
@@ -26,29 +25,25 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class JsonmockAuthorProfileAdapterTest {
 
     private static final String USERS_PATH = "/api/article_users";
-    private static final Duration READ_TIMEOUT = Duration.ofMillis(200);
+    private static final Duration READ_TIMEOUT = Duration.ofSeconds(5);
+    private static final Duration SHORT_READ_TIMEOUT = Duration.ofMillis(200);
 
-    private static WireMockServer wireMock;
+    @RegisterExtension
+    static WireMockExtension wireMock = WireMockExtension.newInstance()
+            .options(wireMockConfig().dynamicPort())
+            .build();
 
     private JsonmockAuthorProfileAdapter adapter;
 
-    @BeforeAll
-    static void startWireMock() {
-        wireMock = new WireMockServer(wireMockConfig().dynamicPort());
-        wireMock.start();
-    }
-
-    @AfterAll
-    static void stopWireMock() {
-        wireMock.stop();
-    }
-
     @BeforeEach
     void setUp() {
-        wireMock.resetAll();
+        adapter = adapterWithReadTimeout(READ_TIMEOUT);
+    }
+
+    private static JsonmockAuthorProfileAdapter adapterWithReadTimeout(Duration readTimeout) {
         JsonmockProperties properties = new JsonmockProperties(
-                wireMock.baseUrl() + "/api", Duration.ofMillis(500), READ_TIMEOUT, 100);
-        adapter = new JsonmockAuthorProfileAdapter(new JsonmockConfiguration().jsonmockRestClient(properties));
+                wireMock.baseUrl() + "/api", Duration.ofSeconds(5), readTimeout, 100);
+        return new JsonmockAuthorProfileAdapter(new JsonmockConfiguration().jsonmockRestClient(properties));
     }
 
     @Test
@@ -116,9 +111,10 @@ class JsonmockAuthorProfileAdapterTest {
     void readTimeoutBecomesUpstreamTimeoutException() {
         wireMock.stubFor(get(urlPathEqualTo(USERS_PATH)).willReturn(okJson("""
                 {"page":1,"per_page":10,"total":0,"total_pages":0,"data":[]}
-                """).withFixedDelay((int) READ_TIMEOUT.toMillis() * 10)));
+                """).withFixedDelay((int) SHORT_READ_TIMEOUT.toMillis() * 10)));
+        var impatientAdapter = adapterWithReadTimeout(SHORT_READ_TIMEOUT);
 
-        assertThatThrownBy(() -> adapter.findByUsername("epaga"))
+        assertThatThrownBy(() -> impatientAdapter.findByUsername("epaga"))
                 .isExactlyInstanceOf(UpstreamTimeoutException.class)
                 .isInstanceOf(UpstreamException.class);
     }
