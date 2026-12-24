@@ -7,3 +7,4 @@ jsonmock:
   connect-timeout: 2s
   read-timeout: 5s
   max-pages: 100
+  overall-timeout: 30s

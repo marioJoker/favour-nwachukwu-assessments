@@ -113,4 +113,31 @@ class AuthorHistoryTest {
                 Arguments.of(null, "  "),
                 Arguments.of(" \t\n", " \t\n"));
     }
+
+    @Test
+    void keepsDuplicateTitles() {
+        assertThat(historyOf("Same",
+                new Article("Same", null),
+                new Article("Same", null),
+                new Article(null, "Same"),
+                new Article("Other", null),
+                new Article("Same", "Other")))
+                .containsExactly("Same", "Same", "Same", "Same", "Other", "Same");
+    }
+
+    @Test
+    void storesTitleUnchanged() {
+        String title = "  Padded <b>title</b> &amp; more \n";
+
+        assertThat(historyOf(new Article(title, "Unused story title")))
+                .containsExactly(title);
+    }
+
+    @Test
+    void storesStoryTitleUnchanged() {
+        String storyTitle = "\t<i>Padded</i> story title &lt;3  ";
+
+        assertThat(historyOf(new Article(" ", storyTitle)))
+                .containsExactly(storyTitle);
+    }
 }

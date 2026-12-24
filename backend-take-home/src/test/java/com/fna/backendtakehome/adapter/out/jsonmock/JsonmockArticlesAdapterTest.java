@@ -16,6 +16,8 @@ import java.io.IOException;
 import java.net.ServerSocket;
 import java.net.SocketTimeoutException;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.InstantSource;
 import java.util.List;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
@@ -57,8 +59,27 @@ class JsonmockArticlesAdapterTest {
     }
 
     private static JsonmockArticlesAdapter adapterWith(String baseUrl, Duration readTimeout, int maxPages) {
-        JsonmockProperties properties = new JsonmockProperties(baseUrl, Duration.ofSeconds(5), readTimeout, maxPages);
+        JsonmockProperties properties = new JsonmockProperties(
+                baseUrl, Duration.ofSeconds(5), readTimeout, maxPages, Duration.ofSeconds(30));
         return new JsonmockArticlesAdapter(new JsonmockConfiguration().jsonmockRestClient(properties), properties);
+    }
+
+    /** Each upstream request served so far counts as 400 ms of elapsed time. */
+    private static JsonmockArticlesAdapter adapterWithOverallTimeout(Duration overallTimeout) {
+        Instant start = Instant.parse("2026-01-01T00:00:00Z");
+        InstantSource clock = () -> start.plusMillis(400L * wireMock.getAllServeEvents().size());
+        JsonmockProperties properties = new JsonmockProperties(
+                wireMock.baseUrl() + "/api", Duration.ofSeconds(5), READ_TIMEOUT, 100, overallTimeout);
+        return new JsonmockArticlesAdapter(
+                new JsonmockConfiguration().jsonmockRestClient(properties), properties, clock);
+    }
+
+    private void stubFivePages() {
+        for (int page = 1; page <= 5; page++) {
+            stubPage("epaga", page, """
+                    {"page":%d,"per_page":1,"total":5,"total_pages":5,"data":[{"title":"P%d"}]}
+                    """.formatted(page, page));
+        }
     }
 
     private void stubAnyPage(String body) {
@@ -402,5 +423,63 @@ class JsonmockArticlesAdapterTest {
         assertThat(adapterWithMaxPages(2).findByAuthor("epaga"))
                 .extracting(Article::title)
                 .containsExactly("P1-A", "P2-A");
+    }
+
+    @Test
+    void doesNotRetryAfterHttp500() {
+        wireMock.stubFor(get(urlPathEqualTo(ARTICLES_PATH)).willReturn(aResponse().withStatus(500)));
+
+        assertUpstreamFailure();
+        wireMock.verify(1, anyRequestedFor(anyUrl()));
+    }
+
+    @Test
+    void doesNotRetryAfterMalformedJson() {
+        stubAnyPage("{\"page\":1,\"total_pages\":1,\"data\":[{\"title\":");
+
+        assertUpstreamFailure();
+        wireMock.verify(1, anyRequestedFor(anyUrl()));
+    }
+
+    @ParameterizedTest(name = "status = {0}")
+    @ValueSource(ints = {400, 404, 429})
+    void http4xxWithErrorBodyBecomesUpstreamException(int status) {
+        wireMock.stubFor(get(urlPathEqualTo(ARTICLES_PATH)).willReturn(aResponse()
+                .withStatus(status)
+                .withHeader("Content-Type", "application/json")
+                .withBody("{\"error\":\"Unknown resource\"}")));
+
+        assertUpstreamFailure();
+        wireMock.verify(1, anyRequestedFor(anyUrl()));
+    }
+
+    @Test
+    void stopsWithTimeoutOnceTheOverallDeadlineHasPassed() {
+        stubFivePages();
+        var deadlineAdapter = adapterWithOverallTimeout(Duration.ofMillis(1000));
+
+        assertThatThrownBy(() -> deadlineAdapter.findByAuthor("epaga"))
+                .isExactlyInstanceOf(UpstreamTimeoutException.class)
+                .hasMessageContaining("articles");
+        assertThat(requestedPages()).containsExactly("1", "2", "3");
+    }
+
+    @Test
+    void fetchesEveryPageWhenTheOverallDeadlineIsNotReached() {
+        stubFivePages();
+        var deadlineAdapter = adapterWithOverallTimeout(Duration.ofMillis(2000));
+
+        assertThat(deadlineAdapter.findByAuthor("epaga"))
+                .extracting(Article::title)
+                .containsExactly("P1", "P2", "P3", "P4", "P5");
+    }
+
+    @Test
+    void elapsedTimeEqualToTheOverallDeadlineIsStillAllowed() {
+        stubFivePages();
+        var deadlineAdapter = adapterWithOverallTimeout(Duration.ofMillis(1600));
+
+        assertThat(deadlineAdapter.findByAuthor("epaga"))
+                .hasSize(5);
     }
 }

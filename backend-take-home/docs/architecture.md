@@ -30,8 +30,9 @@ flowchart LR
     subgraph out["adapter/out/jsonmock"]
         pa[JsonmockAuthorProfileAdapter]
         aa[JsonmockArticlesAdapter]
-        cfg[JsonmockProperties + RestClient]
-        dto[DTOs + mapper]
+        req[JsonmockRequests]
+        cfg[JsonmockConfiguration + JsonmockProperties]
+        dto[ArticleUsersResponse, ArticlesResponse]
     end
 
     client --> ctrl --> uc
@@ -41,11 +42,23 @@ flowchart LR
     svc --> ap
     pa -. implements .-> pp
     aa -. implements .-> ap
-    pa --> cfg --> jsonmock
-    aa --> cfg
-    pa --> dto
-    aa --> dto
+    pa --> req
+    aa --> req
+    req --> dto
+    cfg -. builds RestClient for .-> req
+    req --> jsonmock
 ```
+
+Inside `adapter/out/jsonmock`:
+- `JsonmockProperties` binds `jsonmock.*` (`base-url`, `connect-timeout`,
+  `read-timeout`, `max-pages`, `overall-timeout`). Its constructor rejects a
+  blank URL, a missing or non-positive duration, and `max-pages` below 1, so a
+  bad value stops the application at startup.
+- `JsonmockConfiguration` builds the one `RestClient` from those properties.
+- `JsonmockRequests` performs the GET, checks the envelope (non-empty body, no
+  `error` field, `data` present) and translates every client failure.
+- The two response records are package-private and implement
+  `JsonmockEnvelope`.
 
 ## Signatures
 
@@ -56,7 +69,7 @@ interface GetAuthorHistoryUseCase { List<String> getAuthorHistory(String author)
 // application/port/out
 interface AuthorProfilePort { Optional<AuthorProfile> findByUsername(String username); }
 interface ArticlesPort      { List<Article> findByAuthor(String author); }
-class UpstreamException        extends RuntimeException {}
+class UpstreamException        extends RuntimeException {}  // (message) or (message, cause)
 class UpstreamTimeoutException extends UpstreamException {}
 
 // domain
@@ -79,7 +92,15 @@ Responsibilities:
   it stays in the adapter next to `JsonmockProperties`.
 - **Adapters** own URL encoding, DTO parsing, skipping null records, taking
   the first user record, and translating every failure into one of the two
-  port exceptions. DTOs never cross the port.
+  port exceptions, always with a message and, where one exists, the cause.
+  DTOs never cross the port.
+- **Overall deadline.** The articles adapter notes the time before page 1.
+  Before requesting each later page it stops with `UpstreamTimeoutException`
+  if more than `overall-timeout` has elapsed. It reads time from an
+  `InstantSource`, which tests replace with a fake.
+- **Wiring.** `@Service` on the service, `@Component` on the adapters,
+  `@RestController` and `@RestControllerAdvice` in the web adapter. The domain
+  has no framework imports.
 
 ## Request flow: author with 3 pages of articles
 
@@ -113,6 +134,7 @@ sequenceDiagram
 
 Four upstream calls, all sequential. `total_pages` is read from page 1 only.
 A failure on any call aborts the request; no partial result is returned.
+There are no retries.
 
 ## Error mapping
 
@@ -126,21 +148,32 @@ A failure on any call aborts the request; no partial result is returned.
 | Non-string `title` or `story_title` | Adapter | `UpstreamException` | 502 |
 | `total_pages` above the page cap | Adapter | `UpstreamException` | 502 |
 | Connection failure (refused, reset) | Adapter | `UpstreamException` | 502 |
+| Empty response body | Adapter | `UpstreamException` | 502 |
 | Connect or read timeout | Adapter | `UpstreamTimeoutException` | 504 |
+| Overall deadline passed between pages | Adapter | `UpstreamTimeoutException` | 504 |
 | Unknown user, no articles | none | none | 200 with `[]` |
 
 `ApiExceptionHandler` maps the three exceptions to `ProblemDetail`. The body
-never includes the upstream URL or the upstream response body.
+is fixed text and never includes the upstream URL or the upstream response
+body. Both upstream failures are logged at WARN with the exception and its
+cause, so the detail stays in the server log. Exception messages hold the URI
+template, never the author name.
 
 ## Test strategy
 
-Order follows CLAUDE.md. Every test is observed failing before it is trusted.
-No test calls the real API.
+Order follows CLAUDE.md. Every test is observed failing before it is trusted:
+either red before the code existed, or red under a deliberate mutation of the
+line it targets. No test calls the real API. WireMock runs in-process through
+its JUnit extension on a dynamic port.
 
 | Layer | Tooling | What it proves |
 | --- | --- | --- |
-| Domain | JUnit 5, no Spring | Each content rule: `about` present, null, empty, whitespace; `title` fallback to `story_title`; both blank skipped; duplicates kept; values verbatim; ordering. |
-| Use case | JUnit 5, hand-written fake ports | Trims the name; rejects blank before any port call; articles port is called when the profile is empty; port exceptions propagate unchanged. |
-| Outbound adapter | JUnit 5, WireMock, real `RestClient` | Request shape (`page=1` explicit, encoded name); 0, 1 and 3 pages; page order; first user record wins; null record skipped; each 502 row above; 504 via a WireMock fixed delay longer than the read timeout; page cap. |
-| Controller | `@WebMvcTest`, use case mocked | Route and JSON array body; 400, 502, 504 as `ProblemDetail`; 404 for the empty segment. |
-| End-to-end | `@SpringBootTest` on a random port, WireMock as upstream via the base URL property | One 3-page happy path, one unknown author, one upstream failure, wired through real configuration. |
+| Domain | JUnit, no Spring | Each content rule: `about` present, null, empty, whitespace; `title` fallback to `story_title`; both blank skipped; duplicates kept; values verbatim; ordering. |
+| Use case | JUnit, hand-written fake ports | Trims the name and keeps its case; rejects blank before any port call; articles port is called when the profile is empty; port exceptions propagate unchanged. |
+| Outbound adapter | JUnit, WireMock, real `RestClient` | Request shape (`page=1` explicit, encoded name); 0, 1, 2 and 3 pages; page order; first user record wins; null record skipped; each 502 row above; no retry; 504 via a WireMock delay longer than the read timeout; page cap and its boundary; overall deadline with a fake clock. |
+| Configuration | JUnit, no Spring | `JsonmockProperties` rejects each invalid value. |
+| Controller | `@WebMvcTest`, use case mocked with Mockito | Route and JSON array body; 400, 502, 504 as `ProblemDetail`; 404 for the empty segment; no upstream detail in the body; upstream failures logged. |
+| End-to-end | `@SpringBootTest` on a random port, WireMock as upstream via `jsonmock.base-url` | Two-page author covering every title case; unknown author; blank name; name with a space and `&`; upstream 500; upstream slower than the configured read timeout; properties bound from `application.yaml`. |
+
+Not covered: the connect timeout has no deterministic test, because a
+connection that hangs cannot be produced reliably on a local machine.

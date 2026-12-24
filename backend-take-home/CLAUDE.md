@@ -5,14 +5,14 @@ If they conflict or something is unclear, ask me. Do not guess.
 
 ## Stack
 JDK 25, Spring Boot, Maven.
-Tests: JUnit 5, WireMock
+Tests: JUnit Jupiter (the version Spring Boot manages, currently 6), WireMock
 
 ## Architecture: hexagonal
 - domain/                history rules.  No framework imports
 - application/           GetAuthorHistoryUseCase and its service
-- application/port/out/  AuthorProfilePort, ArticlesPort.
+- application/port/out/  AuthorProfilePort, ArticlesPort, UpstreamException, UpstreamTimeoutException.
 - adapter/in/web         controller, error handling.
-- adapter/out/jsonmock/  HTTP Client, DTOs, mapping.
+- adapter/out/jsonmock/  HTTP Client, DTOs, mapping, configuration properties.
 
 Dependencies point inward. DTOs never leave the adapter.
 
@@ -28,4 +28,4 @@ Order: domain, use case, outbound adapter, controller, end-to-end
 - No new dependencies without asking me.
 - Small Steps I review every diff and I do the commits only generate a one liner commit message following the angular convention.
 - No secrets, no .env files, no build output in git
-- Base URL and timeouts come from a configuration.
+- Base URL, timeouts, page cap and overall deadline come from configuration (`jsonmock.*` in application.yaml).

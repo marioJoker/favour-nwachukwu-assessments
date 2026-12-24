@@ -80,7 +80,7 @@ class GetAuthorHistoryServiceTest {
 
     @Test
     void profilePortExceptionPropagates() {
-        UpstreamException failure = new UpstreamException();
+        UpstreamException failure = new UpstreamException("profile lookup failed");
         authorProfilePort.failure = failure;
 
         assertThatThrownBy(() -> service.getAuthorHistory(AUTHOR))
@@ -91,7 +91,7 @@ class GetAuthorHistoryServiceTest {
 
     @Test
     void articlesPortExceptionPropagatesWithoutPartialResult() {
-        UpstreamTimeoutException failure = new UpstreamTimeoutException();
+        UpstreamTimeoutException failure = new UpstreamTimeoutException("articles lookup timed out");
         authorProfilePort.profile = Optional.of(new AuthorProfile("About me"));
         articlesPort.failure = failure;
 

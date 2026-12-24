@@ -59,10 +59,12 @@ Pagination
 Failure handling
 - Upstream error returns 502. This means any non-2xx status, malformed JSON, a missing `data` field, or a body with an `error` field.
 - Upstream timeout returns 504.
+- An overall deadline (default 30s) covers the paged articles fetch. If it has passed before a later page is requested, the response is 504.
+- Upstream failures are logged on the server with their cause. The response body never contains upstream detail.
 - No retries.
 - Error responses (400, 502, 504) use Spring's `ProblemDetail`.
 
 Design decisions
 - HTTP client: `RestClient`.
 - Dependencies: `spring-boot-starter-webmvc`, `spring-boot-starter-restclient`; test scope `spring-boot-starter-webmvc-test` and `wiremock-standalone`. No Lombok, no Testcontainers.
-- Base URL, connect timeout, read timeout and page cap come from a `@ConfigurationProperties` record in `adapter/out/jsonmock/`.
+- Base URL, connect timeout, read timeout, page cap and overall deadline come from a `@ConfigurationProperties` record in `adapter/out/jsonmock/`. Invalid values stop the application at startup.

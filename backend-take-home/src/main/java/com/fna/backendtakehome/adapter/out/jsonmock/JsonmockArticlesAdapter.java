@@ -2,10 +2,15 @@ package com.fna.backendtakehome.adapter.out.jsonmock;
 
 import com.fna.backendtakehome.application.port.out.ArticlesPort;
 import com.fna.backendtakehome.application.port.out.UpstreamException;
+import com.fna.backendtakehome.application.port.out.UpstreamTimeoutException;
 import com.fna.backendtakehome.domain.Article;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
+import java.time.Duration;
+import java.time.Instant;
+import java.time.InstantSource;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -17,18 +22,32 @@ public class JsonmockArticlesAdapter implements ArticlesPort {
 
     private final RestClient restClient;
     private final int maxPages;
+    private final Duration overallTimeout;
+    private final InstantSource clock;
 
+    @Autowired
     public JsonmockArticlesAdapter(RestClient restClient, JsonmockProperties properties) {
+        this(restClient, properties, InstantSource.system());
+    }
+
+    JsonmockArticlesAdapter(RestClient restClient, JsonmockProperties properties, InstantSource clock) {
         this.restClient = restClient;
         this.maxPages = properties.maxPages();
+        this.overallTimeout = properties.overallTimeout();
+        this.clock = clock;
     }
 
     @Override
     public List<Article> findByAuthor(String author) {
+        Instant deadline = clock.instant().plus(overallTimeout);
         ArticlesResponse firstPage = fetchPage(author, 1);
         int totalPages = totalPagesOf(firstPage);
         List<Article> articles = new ArrayList<>(toArticles(firstPage));
         for (int page = 2; page <= totalPages; page++) {
+            if (clock.instant().isAfter(deadline)) {
+                throw new UpstreamTimeoutException("Overall deadline of " + overallTimeout + " passed before page "
+                        + page + " of " + totalPages + " from " + ARTICLES_URI);
+            }
             articles.addAll(toArticles(fetchPage(author, page)));
         }
         return articles;

@@ -5,7 +5,10 @@ import com.fna.backendtakehome.application.port.out.UpstreamException;
 import com.fna.backendtakehome.application.port.out.UpstreamTimeoutException;
 import com.fna.backendtakehome.domain.BlankAuthorException;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
@@ -16,6 +19,7 @@ import java.util.List;
 
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -26,6 +30,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @WebMvcTest(AuthorHistoryController.class)
 @Import(ApiExceptionHandler.class)
+@ExtendWith(OutputCaptureExtension.class)
 class AuthorHistoryControllerTest {
 
     private static final String HISTORY_URL = "/api/authors/{authorName}/history";
@@ -82,7 +87,7 @@ class AuthorHistoryControllerTest {
     @Test
     void returns502ProblemDetailWhenUpstreamFails() throws Exception {
         when(getAuthorHistoryUseCase.getAuthorHistory("epaga"))
-                .thenThrow(new UpstreamException());
+                .thenThrow(new UpstreamException("upstream failed"));
 
         mockMvc.perform(get(HISTORY_URL, "epaga"))
                 .andExpect(status().isBadGateway())
@@ -93,7 +98,7 @@ class AuthorHistoryControllerTest {
     @Test
     void returns504ProblemDetailWhenUpstreamTimesOut() throws Exception {
         when(getAuthorHistoryUseCase.getAuthorHistory("epaga"))
-                .thenThrow(new UpstreamTimeoutException());
+                .thenThrow(new UpstreamTimeoutException("upstream timed out"));
 
         mockMvc.perform(get(HISTORY_URL, "epaga"))
                 .andExpect(status().isGatewayTimeout())
@@ -112,12 +117,7 @@ class AuthorHistoryControllerTest {
     @Test
     void badGatewayBodyDoesNotLeakUpstreamDetail() throws Exception {
         when(getAuthorHistoryUseCase.getAuthorHistory("epaga"))
-                .thenThrow(new UpstreamException() {
-                    @Override
-                    public String getMessage() {
-                        return UPSTREAM_DETAIL;
-                    }
-                });
+                .thenThrow(new UpstreamException(UPSTREAM_DETAIL));
 
         mockMvc.perform(get(HISTORY_URL, "epaga"))
                 .andExpect(status().isBadGateway())
@@ -128,16 +128,37 @@ class AuthorHistoryControllerTest {
     @Test
     void gatewayTimeoutBodyDoesNotLeakUpstreamDetail() throws Exception {
         when(getAuthorHistoryUseCase.getAuthorHistory("epaga"))
-                .thenThrow(new UpstreamTimeoutException() {
-                    @Override
-                    public String getMessage() {
-                        return UPSTREAM_DETAIL;
-                    }
-                });
+                .thenThrow(new UpstreamTimeoutException(UPSTREAM_DETAIL));
 
         mockMvc.perform(get(HISTORY_URL, "epaga"))
                 .andExpect(status().isGatewayTimeout())
                 .andExpect(content().string(not(containsString(UPSTREAM_HOST))))
                 .andExpect(content().string(not(containsString(UPSTREAM_BODY))));
+    }
+
+    @Test
+    void logsUpstreamFailureWithItsDetailAndCause(CapturedOutput output) throws Exception {
+        when(getAuthorHistoryUseCase.getAuthorHistory("epaga"))
+                .thenThrow(new UpstreamException(UPSTREAM_DETAIL, new IllegalStateException("root cause marker")));
+
+        mockMvc.perform(get(HISTORY_URL, "epaga"))
+                .andExpect(status().isBadGateway());
+
+        assertThat(output.getAll())
+                .contains(UPSTREAM_DETAIL)
+                .contains("root cause marker");
+    }
+
+    @Test
+    void logsUpstreamTimeoutWithItsDetailAndCause(CapturedOutput output) throws Exception {
+        when(getAuthorHistoryUseCase.getAuthorHistory("epaga"))
+                .thenThrow(new UpstreamTimeoutException(UPSTREAM_DETAIL, new IllegalStateException("root cause marker")));
+
+        mockMvc.perform(get(HISTORY_URL, "epaga"))
+                .andExpect(status().isGatewayTimeout());
+
+        assertThat(output.getAll())
+                .contains(UPSTREAM_DETAIL)
+                .contains("root cause marker");
     }
 }

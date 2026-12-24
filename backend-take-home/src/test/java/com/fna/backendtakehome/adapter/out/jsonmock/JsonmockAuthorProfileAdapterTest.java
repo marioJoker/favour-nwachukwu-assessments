@@ -6,6 +6,8 @@ import com.fna.backendtakehome.domain.AuthorProfile;
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.web.client.RestClientException;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
@@ -49,7 +51,8 @@ class JsonmockAuthorProfileAdapterTest {
     }
 
     private static JsonmockAuthorProfileAdapter adapterWith(String baseUrl, Duration readTimeout) {
-        JsonmockProperties properties = new JsonmockProperties(baseUrl, Duration.ofSeconds(5), readTimeout, 100);
+        JsonmockProperties properties = new JsonmockProperties(
+                baseUrl, Duration.ofSeconds(5), readTimeout, 100, Duration.ofSeconds(30));
         return new JsonmockAuthorProfileAdapter(new JsonmockConfiguration().jsonmockRestClient(properties));
     }
 
@@ -240,5 +243,25 @@ class JsonmockAuthorProfileAdapterTest {
 
         assertThat(adapter.findByUsername("epaga"))
                 .isEmpty();
+    }
+
+    @Test
+    void doesNotRetryAfterHttp500() {
+        wireMock.stubFor(get(urlPathEqualTo(USERS_PATH)).willReturn(aResponse().withStatus(500)));
+
+        assertUpstreamFailure();
+        wireMock.verify(1, anyRequestedFor(anyUrl()));
+    }
+
+    @ParameterizedTest(name = "status = {0}")
+    @ValueSource(ints = {400, 404, 429})
+    void http4xxWithErrorBodyBecomesUpstreamException(int status) {
+        wireMock.stubFor(get(urlPathEqualTo(USERS_PATH)).willReturn(aResponse()
+                .withStatus(status)
+                .withHeader("Content-Type", "application/json")
+                .withBody("{\"error\":\"Unknown resource\"}")));
+
+        assertUpstreamFailure();
+        wireMock.verify(1, anyRequestedFor(anyUrl()));
     }
 }
