@@ -2,11 +2,13 @@ package com.fna.backendtakehome.adapter.out.jsonmock;
 
 import com.fna.backendtakehome.application.port.out.ArticlesPort;
 import com.fna.backendtakehome.domain.Article;
+import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
 import java.util.ArrayList;
 import java.util.List;
 
+@Component
 public class JsonmockArticlesAdapter implements ArticlesPort {
 
     private final RestClient restClient;

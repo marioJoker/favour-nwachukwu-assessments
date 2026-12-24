@@ -1,3 +1,9 @@
 spring:
   application:
     name: backend-take-home
+
+jsonmock:
+  base-url: https://jsonmock.hackerrank.com/api
+  connect-timeout: 2s
+  read-timeout: 5s
+  max-pages: 100

@@ -2,10 +2,12 @@ package com.fna.backendtakehome.adapter.out.jsonmock;
 
 import com.fna.backendtakehome.application.port.out.AuthorProfilePort;
 import com.fna.backendtakehome.domain.AuthorProfile;
+import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
 import java.util.Optional;
 
+@Component
 public class JsonmockAuthorProfileAdapter implements AuthorProfilePort {
 
     private final RestClient restClient;

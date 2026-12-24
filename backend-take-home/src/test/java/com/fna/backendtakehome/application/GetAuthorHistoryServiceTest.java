@@ -6,7 +6,11 @@ import com.fna.backendtakehome.application.port.out.UpstreamException;
 import com.fna.backendtakehome.application.port.out.UpstreamTimeoutException;
 import com.fna.backendtakehome.domain.Article;
 import com.fna.backendtakehome.domain.AuthorProfile;
+import com.fna.backendtakehome.domain.BlankAuthorException;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -93,6 +97,35 @@ class GetAuthorHistoryServiceTest {
 
         assertThatThrownBy(() -> service.getAuthorHistory(AUTHOR))
                 .isSameAs(failure);
+    }
+
+    @Test
+    void trimsAuthorNameBeforeCallingPorts() {
+        authorProfilePort.profile = Optional.of(new AuthorProfile("About me"));
+        articlesPort.articles = titled("First");
+
+        assertThat(service.getAuthorHistory("  epaga \t\n"))
+                .containsExactly("About me", "First");
+        assertThat(authorProfilePort.requestedUsernames).containsExactly("epaga");
+        assertThat(articlesPort.requestedAuthors).containsExactly("epaga");
+    }
+
+    @Test
+    void keepsCaseAndInnerWhitespaceOfAuthorName() {
+        service.getAuthorHistory(" John  Doe ");
+
+        assertThat(authorProfilePort.requestedUsernames).containsExactly("John  Doe");
+        assertThat(articlesPort.requestedAuthors).containsExactly("John  Doe");
+    }
+
+    @ParameterizedTest(name = "author = [{0}]")
+    @NullSource
+    @ValueSource(strings = {"", " ", "   ", "\t", "\n", " \t\r\n "})
+    void rejectsBlankAuthorNameBeforeAnyPortCall(String blankAuthor) {
+        assertThatThrownBy(() -> service.getAuthorHistory(blankAuthor))
+                .isExactlyInstanceOf(BlankAuthorException.class);
+        assertThat(authorProfilePort.requestedUsernames).isEmpty();
+        assertThat(articlesPort.requestedAuthors).isEmpty();
     }
 
     private static List<Article> titled(String... titles) {
